@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AirDraw — Multi-hand, Velocity Brush, Gesture Color Switch</title>
+  <style>
+    html,body{height:100%;margin:0;background:#0f1724;color:#fff;font-family:Inter,system-ui}
+    .app{max-width:1100px;margin:20px auto;padding:14px}
+    video,canvas{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+    .viewer{position:relative;width:960px;max-width:100%;height:720px;border-radius:10px;overflow:hidden}
+    .controls{margin-top:10px;display:flex;gap:8px;flex-wrap:wrap}
+    button,input{padding:6px 10px;border:none;border-radius:6px;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h2>AirDraw — Multi-hand Drawing</h2>
+    <div class="viewer">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="output"></canvas>
+      <canvas id="draw"></canvas>
+    </div>
+    <div class="controls">
+      <input type="color" id="color" value="#f43f5e">
+      <input type="range" id="size" min="2" max="50" value="8">
+      <button id="clear">Clear</button>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script>
+    const video=document.getElementById('video');
+    const output=document.getElementById('output');
+    const drawCanvas=document.getElementById('draw');
+    const ctx=output.getContext('2d');
+    const dctx=drawCanvas.getContext('2d');
+    const colorInput=document.getElementById('color');
+    const sizeInput=document.getElementById('size');
+    const clearBtn=document.getElementById('clear');
+
+    let prevPoints={};
+
+    function resize(){
+      output.width=drawCanvas.width=video.videoWidth;
+      output.height=drawCanvas.height=video.videoHeight;
+    }
+    video.addEventListener('loadeddata',resize);
+
+    clearBtn.onclick=()=>{dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height)};
+
+    const hands=new Hands({locateFile:(f)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+    hands.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:0.7,minTrackingConfidence:0.6});
+    hands.onResults(onResults);
+
+    const camera=new Camera(video,{onFrame:async()=>{await hands.send({image:video})},width:1280,height:720});
+    camera.start();
+
+    function onResults(results){
+      ctx.clearRect(0,0,output.width,output.height);
+      ctx.drawImage(results.image,0,0,output.width,output.height);
+
+      results.multiHandLandmarks.forEach((landmarks,handIndex)=>{
+        const index=landmarks[8];
+        const thumb=landmarks[4];
+        const pinchDist=Math.hypot((index.x-thumb.x)*output.width,(index.y-thumb.y)*output.height);
+        const isPinching=pinchDist<40;
+
+        const px=index.x*output.width;
+        const py=index.y*output.height;
+
+        // Velocity calculation
+        const prev=prevPoints[handIndex]||{x:px,y:py,t:performance.now()};
+        const nowT=performance.now();
+        const dt=(nowT-prev.t)/1000;
+        const speed=Math.hypot(px-prev.x,py-prev.y)/(dt||1);
+
+        // Brush size = base + speed factor
+        const brushSize=parseFloat(sizeInput.value)+(speed*0.05);
+
+        if(isPinching){
+          // Gesture-based color switch: if pinch with big gap between middle and ring, change color
+          const middle=landmarks[12];
+          const ring=landmarks[16];
+          const spread=Math.hypot((middle.x-ring.x)*output.width,(middle.y-ring.y)*output.height);
+          if(spread>80){
+            colorInput.value='#'+Math.floor(Math.random()*16777215).toString(16);
+          }
+
+          dctx.strokeStyle=colorInput.value;
+          dctx.lineWidth=brushSize;
+          dctx.lineCap='round';
+          dctx.beginPath();
+          dctx.moveTo(prev.x,prev.y);
+          dctx.lineTo(px,py);
+          dctx.stroke();
+        }
+        prevPoints[handIndex]={x:px,y:py,t:nowT};
+
+        // Draw fingertip cursor
+        ctx.beginPath();
+        ctx.fillStyle='red';
+        ctx.arc(px,py,6,0,Math.PI*2);
+        ctx.fill();
+      });
+    }
+  </script>
+</body>
+</html>
